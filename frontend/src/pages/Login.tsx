@@ -24,11 +24,11 @@ export default function Login() {
   return (
     <div className="flex min-h-full items-center justify-center bg-gradient-to-br from-utama-900 via-utama-700 to-utama-500 p-4">
       <form onSubmit={kirim} className="w-full max-w-sm space-y-5 rounded-2xl bg-white p-7 shadow-2xl">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center justify-center gap-3">
           <img src="/favicon.svg" alt="" className="size-11" />
           <div>
             <h1 className="text-lg font-semibold text-slate-900">AIREN</h1>
-            <p className="text-sm text-slate-500">Asisten AI Review TOR & RAB</p>
+            <p className="text-sm text-slate-500">AI Review TOR & RAB</p>
           </div>
         </div>
         {galat && <Peringatan>{galat}</Peringatan>}
