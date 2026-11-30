@@ -9,12 +9,12 @@ import { Pilih, cx } from "../ui";
 type Menu = { ke: string; label: string; ikon: ReactNode; role: Role[] };
 const KERJA: Role[] = ["PENGUSUL", "REVIEWER"];
 /** Satu daftar tanpa judul grup (permintaan pemilik produk). Hak akses (juga dicek backend):
- *  - Pengusul : Dashboard, Pengajuan (route /usulan), dan Acuan (route /panduan)/Checklist/Kategori untuk dilihat saja.
+ *  - Pengusul : Dashboard, Pengajuan (route /pengajuan), dan Acuan (route /panduan)/Checklist/Kategori untuk dilihat saja.
  *  - Reviewer : Dashboard, Pengajuan, serta mengelola Acuan, Checklist, Kategori, Master RO, Satuan Kerja.
  *  - Admin    : Pengguna (CRUD & reset password), Node AI, Audit Log. */
 const MENU: Menu[] = [
   { ke: "/", label: "Dashboard", ikon: <LayoutDashboard className="size-4" />, role: KERJA },
-  { ke: "/usulan", label: "Pengajuan", ikon: <FileText className="size-4" />, role: KERJA },
+  { ke: "/pengajuan", label: "Pengajuan", ikon: <FileText className="size-4" />, role: KERJA },
   { ke: "/panduan", label: "Acuan", ikon: <BookOpen className="size-4" />, role: KERJA },
   { ke: "/kelola/checklist", label: "Checklist", ikon: <ListChecks className="size-4" />, role: KERJA },
   { ke: "/kelola/kategori", label: "Kategori", ikon: <Tags className="size-4" />, role: KERJA },
@@ -32,7 +32,7 @@ export type KonteksLayout = { tahun: string };
 const KUNCI_TAHUN = "airen.tahun";
 const KUNCI_CIUT = "airen.sidebar-kecil";
 // Pilihan dibatasi 5 tahun: 2 tahun ke belakang hingga 2 tahun ke depan; bawaan = tahun berjalan menurut WIB, sama dengan
-// batas di backend (api/usulan.py `tahun_berjalan`), agar pengguna WITA/WIT tidak ditolak saat pergantian tahun.
+// batas di backend (app/tahun.py `tahun_berjalan`/`tahun_sah`), agar pengguna WITA/WIT tidak ditolak saat pergantian tahun.
 const SEKARANG = Number(new Intl.DateTimeFormat("en", { year: "numeric", timeZone: "Asia/Jakarta" }).format(new Date()));
 const DAFTAR_TAHUN = [-2, -1, 0, 1, 2].map((d) => String(SEKARANG + d));
 const bacaTahun = () => {
@@ -52,7 +52,7 @@ export default function Layout() {
   const pilihTahun = (t: string) => {
     setTahun(t);
     try { localStorage.setItem(KUNCI_TAHUN, t); } catch { /* abaikan */ }
-    if (/^\/(usulan|review)\//.test(lokasi.pathname) || new URLSearchParams(lokasi.search).get("dari") === "pengajuan") nav("/usulan");
+    if (/^\/(pengajuan|usulan|review)\//.test(lokasi.pathname) || new URLSearchParams(lokasi.search).get("dari") === "pengajuan") nav("/pengajuan");
   };
   // Sidebar diperkecil (layar lebar saja), diingat di browser seperti tahun.
   const [ciut, setCiut] = useState(() => { try { return localStorage.getItem(KUNCI_CIUT) === "1"; } catch { return false; } });
@@ -71,7 +71,7 @@ export default function Layout() {
         <div className={cx("flex h-16 shrink-0 items-center gap-2.5 border-b border-white/10", kecil ? "justify-center" : "pl-5 pr-3")}>
           {/* Saat diperkecil, tombol perbesar menggantikan logo karena lebar sidebar hanya muat satu ikon. */}
           {!kecil && <img src="/favicon.svg" alt="" className="size-8" />}
-          {!kecil && <div className="min-w-0 flex-1"><div className="font-semibold leading-tight">AIREN</div><div className="truncate text-xs text-utama-100/80">Review TOR & RAB</div></div>}
+          {!kecil && <div className="min-w-0 flex-1"><div className="font-semibold leading-tight">AIREN</div><div className="truncate text-xs text-utama-100/80">AI Review TOR & RAB</div></div>}
           {tombol && (
             <button type="button" onClick={() => ubahCiut(!kecil)} aria-expanded={!kecil}
               aria-label={kecil ? "Perbesar menu samping" : "Perkecil menu samping"} title={kecil ? "Perbesar menu samping" : "Perkecil menu samping"}
