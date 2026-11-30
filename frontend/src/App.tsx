@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./auth";
 import Layout from "./components/Layout";
 import Akun from "./pages/Akun";
@@ -37,6 +37,13 @@ function Beranda() {
   return punya(...KERJA) ? <Dashboard /> : <Navigate to="/kelola/pengguna" replace />;
 }
 
+/** Alamat lama menu Pengajuan (/usulan/...) → /pengajuan/... (sisa alamat & query tetap), agar bookmark/tautan lama
+ *  tetap berfungsi. Semua link di aplikasi sudah memakai /pengajuan. */
+function AlihPengajuan() {
+  const { pathname, search } = useLocation();
+  return <Navigate to={pathname.replace(/^\/usulan/, "/pengajuan") + search} replace />;
+}
+
 export default function App() {
   return (
     <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
@@ -45,11 +52,13 @@ export default function App() {
         <Route element={<Wajib><Layout /></Wajib>}>
           <Route index element={<Beranda />} />
           {/* Usulan, review, Panduan & PDF: Pengusul dan Reviewer (Admin tidak memiliki menu ini). */}
-          <Route path="usulan" element={<Wajib role={KERJA}><UsulanList /></Wajib>} />
-          <Route path="usulan/baru" element={<Wajib role={["PENGUSUL"]}><UsulanForm mode="baru" /></Wajib>} />
-          <Route path="usulan/:id" element={<Wajib role={KERJA}><UsulanDetail /></Wajib>} />
-          <Route path="usulan/:id/ubah" element={<Wajib role={["PENGUSUL"]}><UsulanForm mode="ubah" /></Wajib>} />
-          <Route path="usulan/:id/parameter" element={<Wajib role={["REVIEWER"]}><UsulanForm mode="parameter" /></Wajib>} />
+          {/* Alamat menu Pengajuan = /pengajuan (permintaan pemilik produk); /usulan lama dialihkan ke sini. */}
+          <Route path="pengajuan" element={<Wajib role={KERJA}><UsulanList /></Wajib>} />
+          <Route path="pengajuan/baru" element={<Wajib role={["PENGUSUL"]}><UsulanForm mode="baru" /></Wajib>} />
+          <Route path="pengajuan/:id" element={<Wajib role={KERJA}><UsulanDetail /></Wajib>} />
+          <Route path="pengajuan/:id/ubah" element={<Wajib role={["PENGUSUL"]}><UsulanForm mode="ubah" /></Wajib>} />
+          <Route path="pengajuan/:id/parameter" element={<Wajib role={["REVIEWER"]}><UsulanForm mode="parameter" /></Wajib>} />
+          <Route path="usulan/*" element={<AlihPengajuan />} />
           <Route path="review/:id" element={<Wajib role={KERJA}><Pemeriksaan /></Wajib>} />
           <Route path="pdf/:fileId" element={<Wajib role={KERJA}><Pdf /></Wajib>} />
           <Route path="panduan" element={<Wajib role={KERJA}><PanduanPage /></Wajib>} />

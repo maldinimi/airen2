@@ -78,17 +78,19 @@ export function useUrut<T, K extends string>(data: T[], ambil: Ambil<T, K>, band
 }
 
 /** Sel judul kolom yang bisa diurutkan. */
-export function ThUrut<K extends string>({ label, kolom, urut, klik, className }: {
+export function ThUrut<K extends string>({ label, kolom, urut, klik, className, kiri = false }: {
   label: string; kolom: K; urut: Urut<K>; klik: (k: K) => void; className?: string;
+  /** Judul rata kiri (untuk kolom yang isinya rata kiri), tanpa penyeimbang ikon. */
+  kiri?: boolean;
 }) {
   const aktif = urut.kolom === kolom;
   const Ikon = !aktif ? ArrowUpDown : urut.naik ? ArrowUp : ArrowDown;
   return (
-    <th scope="col" className={cx("whitespace-nowrap px-3 py-2.5 text-center", className)} aria-sort={aktif ? (urut.naik ? "ascending" : "descending") : undefined}>
+    <th scope="col" className={cx("whitespace-nowrap px-3 py-2.5", kiri ? "text-left" : "text-center", className)} aria-sort={aktif ? (urut.naik ? "ascending" : "descending") : undefined}>
       <button type="button" onClick={() => klik(kolom)} title={`Urutkan berdasarkan ${label}`}
         className="inline-flex items-center gap-1 rounded font-semibold hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-utama-100">
         {/* Penyeimbang selebar ikon agar teks judul tepat di tengah kolom (sejajar dengan isi yang rata tengah). */}
-        <span className="size-3.5 shrink-0" aria-hidden />{label}<Ikon className={cx("size-3.5", aktif ? "text-utama-600" : "text-slate-400")} aria-hidden />
+        {!kiri && <span className="size-3.5 shrink-0" aria-hidden />}{label}<Ikon className={cx("size-3.5", aktif ? "text-utama-600" : "text-slate-400")} aria-hidden />
       </button>
     </th>
   );
