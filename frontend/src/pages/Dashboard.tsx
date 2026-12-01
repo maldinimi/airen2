@@ -1,25 +1,32 @@
 /** Dashboard (Pengusul & Reviewer) — hanya informasi, tanpa tombol tindakan; angka mengikuti Tahun Anggaran di header
  *  (desain.md §7 no. 75, 80–81). Semua role: sapaan dan 4 kartu status (menyegarkan sendiri tiap 15 detik). Reviewer:
- *  Ringkasan per Satuan Kerja. Pengusul: jumlah Lolos per kategori dan diagram batang checklist Tidak Lolos.
- *  Kartu tidak dapat diklik. */
+ *  Ringkasan per Satuan Kerja (Total Pengajuan, Total RO, …) dan chart Histori Pemeriksaan per Satker. Pengusul: jumlah
+ *  Lolos per kategori, chart Histori Pemeriksaan, lalu diagram batang checklist Tidak Lolos. Kartu tidak dapat diklik. */
 import { useQuery } from "@tanstack/react-query";
 import { CircleCheck, CircleX, ClipboardList, Hourglass, Server, Tags } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import type { KonteksLayout } from "../components/Layout";
 import { waktu } from "../format";
 import type { StatusRevisi } from "../types";
-import { Judul, Kartu, Memuat, NAMA_STATUS, Peringatan, cx } from "../ui";
+import { Judul, Kartu, Memuat, NAMA_STATUS, Peringatan, Pilih, cx } from "../ui";
 
 type Data = {
   total: number; per_status: Partial<Record<StatusRevisi, number>>;
-  per_satker: { satker: string; total: number; lolos: number; tidak_lolos: number; menunggu: number }[];
+  per_satker: { satker_id: string; satker: string; total: number; total_ro: number; lolos: number; tidak_lolos: number; menunggu: number }[];
+  // Persen checklist Lolos menurut verifikator per tahap PDF tiap pengajuan (null = belum diverifikasi), terbaru lebih dulu.
+  histori: Histori[];
   kategori_lolos?: { kode: string; nama: string; jumlah: number }[];  // Pengusul saja
   checklist_tidak_lolos?: { kode: string; checklist: string; ai: number; verifikator: number }[];  // Pengusul saja
   antrean?: { antre: number; diproses: number; rata_menit_per_review: number | null; perkiraan_selesai_menit: number | null;
     node: { nama: string; terakhir_terlihat: string; info: Record<string, string> | null }[] };
+};
+
+type Histori = {
+  id: string; kode_ro: string; nama_ro: string; satker_id: string; satker: string;
+  tahap: { nomor: number; tahap: string; lolos: number | null; jumlah: number | null; persen: number | null }[];
 };
 
 const JUDUL_BAGIAN = "mb-3 text-sm font-semibold uppercase tracking-wide text-slate-500";
@@ -57,8 +64,10 @@ export default function Dashboard() {
         </section>
       )}
 
+      {!semuaSatker && <ChartHistori histori={d.histori} />}
+
       {d.checklist_tidak_lolos && (
-        <Panel judul="Checklist Tidak Lolos">
+        <Panel judul={`Jumlah Checklist Tidak Lolos Pada Tahun ${tahun}`}>
           {d.checklist_tidak_lolos.length === 0 ? <Kosong>Belum ada checklist yang tidak lolos.</Kosong>
             : <BatangChecklist data={d.checklist_tidak_lolos} />}
         </Panel>
@@ -71,22 +80,25 @@ export default function Dashboard() {
               <table className="w-full text-sm">
                 <thead className="bg-slate-50 text-xs font-semibold text-slate-600">
                   <tr><th scope="col" className="px-3 py-2 text-left">Satuan Kerja</th>
-                    {["Total", NAMA_STATUS.LOLOS, NAMA_STATUS.TIDAK_LOLOS, "Menunggu Verifikasi"].map((h) =>
-                      <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 text-right">{h}</th>)}</tr>
+                    {["Total Pengajuan", "Total RO", NAMA_STATUS.LOLOS, NAMA_STATUS.TIDAK_LOLOS, "Menunggu Verifikasi"].map((h) =>
+                      <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 text-center">{h}</th>)}</tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 tabular-nums">{d.per_satker.map((s) => (
-                  <tr key={s.satker} className="hover:bg-slate-50">
+                  <tr key={s.satker_id} className="hover:bg-slate-50">
                     <td className="px-3 py-2 text-slate-800">{s.satker}</td>
-                    <td className="px-3 py-2 text-right font-semibold text-slate-900">{s.total}</td>
-                    <td className="px-3 py-2 text-right text-slate-700">{s.lolos}</td>
-                    <td className="px-3 py-2 text-right text-slate-700">{s.tidak_lolos}</td>
-                    <td className="px-3 py-2 text-right text-slate-700">{s.menunggu}</td>
+                    <td className="px-3 py-2 text-center font-semibold text-slate-900">{s.total}</td>
+                    <td className="px-3 py-2 text-center text-slate-700">{s.total_ro}</td>
+                    <td className="px-3 py-2 text-center text-slate-700">{s.lolos}</td>
+                    <td className="px-3 py-2 text-center text-slate-700">{s.tidak_lolos}</td>
+                    <td className="px-3 py-2 text-center text-slate-700">{s.menunggu}</td>
                   </tr>))}</tbody>
               </table>
             </div>
           )}
         </Panel>
       )}
+
+      {semuaSatker && <ChartHistori histori={d.histori} pilihSatker />}
 
       {d.antrean && <AntreanAI a={d.antrean} />}
     </div>
@@ -191,6 +203,88 @@ function BatangChecklist({ data }: { data: NonNullable<Data["checklist_tidak_lol
         <tbody>{data.map((c) => <tr key={c.kode}><td>{c.kode} · {c.checklist}</td>{SERI.map((s) => <td key={s.kunci}>{c[s.kunci]}</td>)}</tr>)}</tbody>
       </table></div>
     </div>
+  );
+}
+
+const WARNA_HISTORI = "#16a34a";  // hijau = persen Lolos
+
+/** Chart Histori Pemeriksaan: satu batang per pemeriksaan PDF dari SEMUA pengajuan (Tahun Anggaran terpilih), urut waktu
+ *  (pengajuan terlama lebih dulu, lalu PDF ke-1, ke-2, … tiap pengajuan), dinomori Histori 1, Histori 2, … dengan kode RO
+ *  di bawahnya; jumlah batang mengikuti jumlah data. Tinggi = persen item checklist yang Lolos menurut VERIFIKATOR saja
+ *  (pemeriksaan final); PDF yang belum diverifikasi tampil tanpa batang ("Belum diverifikasi"). Dropdown Pengajuan
+ *  menandai pengajuan terpilih dengan label tebal di bawah batangnya (batang lain tidak dipudarkan), bukan menyaring. `pilihSatker` (Reviewer): dropdown
+ *  Satker, chart berisi pengajuan Satker itu saja. Tabel tersembunyi untuk pembaca layar. */
+function ChartHistori({ histori, pilihSatker = false }: { histori: Histori[]; pilihSatker?: boolean }) {
+  const [satkerId, setSatkerId] = useState("");
+  const [usulanId, setUsulanId] = useState("");
+  const satker = [...new Map(histori.map((h) => [h.satker_id, h.satker]))].sort((a, b) => a[1].localeCompare(b[1]));
+  const satkerAktif = satker.some(([id]) => id === satkerId) ? satkerId : satker[0]?.[0] ?? "";
+  const daftar = pilihSatker ? histori.filter((h) => h.satker_id === satkerAktif) : histori;
+  const u = daftar.find((h) => h.id === usulanId) ?? daftar[0];  // bawaan: pengajuan terbaru
+  // `histori` dari backend: pengajuan terbaru lebih dulu → dibalik agar Histori 1 = pemeriksaan paling awal.
+  const batang = [...daftar].reverse().flatMap((h) => h.tahap.map((t) => ({ ...t, h })))
+    .map((t, i) => ({ ...t, kunci: `${t.h.id}-${t.nomor}`, label: `Histori ${i + 1}`, sorot: t.h.id === u?.id }));
+  const aksi = histori.length > 0 && (
+    // Lebar tetap agar panel & chart tidak bergeser saat ganti pilihan; kedua dropdown sebaris dengan judul panel, huruf
+    // 12px. Satuan Kerja: selebar pilihan terpanjang (daftarnya selalu sama). Pengajuan: Reviewer = sisa ruang di samping
+    // judul (maks. 54rem, daftarnya berganti per Satker); Pengusul = selebar nama pengajuan terpanjangnya (daftar selalu
+    // sama). Nama yang tidak muat dipotong "…" di kotak (tetap utuh saat daftar dibuka).
+    <div className="flex min-w-0 flex-1 justify-end gap-2">
+      {pilihSatker && (
+        <Pilih aria-label="Satuan Kerja" className="w-auto! max-w-[20rem] shrink-0 text-xs!" value={satkerAktif} onChange={(e) => { setSatkerId(e.target.value); setUsulanId(""); }}>
+          {satker.map(([id, nama]) => <option key={id} value={id}>{nama}</option>)}
+        </Pilih>
+      )}
+      <Pilih aria-label="Sorot pengajuan" className={cx("min-w-0 truncate text-xs!", pilihSatker ? "w-0! max-w-[54rem] flex-1" : "w-auto! max-w-full")} value={u?.id ?? ""} onChange={(e) => setUsulanId(e.target.value)}>
+        {daftar.map((h) => <option key={h.id} value={h.id}>{h.kode_ro} — {h.nama_ro}</option>)}
+      </Pilih>
+    </div>
+  );
+  return (
+    <Panel judul="Histori Pemeriksaan" keterangan="Persentase checklist Lolos menurut Verifikator per PDF" aksi={aksi || undefined}>
+      {!batang.length ? <Kosong>Belum ada pengajuan.</Kosong> : (
+        <div>
+          <div className="flex gap-2">
+            <div className="relative mt-6 h-52 w-9 shrink-0 text-right text-[11px] tabular-nums text-slate-400" aria-hidden>
+              {[0, 50, 100].map((p) => <span key={p} className="absolute right-0 translate-y-1/2" style={{ bottom: `${p}%` }}>{p}%</span>)}
+            </div>
+            <div className="min-w-0 flex-1 overflow-x-auto pb-1 pt-6">
+              <div aria-hidden style={{ minWidth: `${batang.length * 6}rem` }}>
+                <div className="relative h-52">
+                  {[0, 50, 100].map((p) => <div key={p} className={cx("absolute inset-x-0 border-t", p ? "border-dashed border-slate-200" : "border-slate-300")}
+                    style={{ bottom: `${p}%` }} />)}
+                  <div className="absolute inset-0 flex">
+                    {batang.map((t) => (
+                      <div key={t.kunci} className="relative flex h-full flex-1 flex-col items-center justify-end px-3">
+                        {t.persen === null
+                          ? <span className="mb-2 text-center text-[11px] text-slate-400">Belum diverifikasi</span>
+                          : <>
+                              <span className="mb-1 text-xs font-semibold tabular-nums text-slate-700">{t.persen}%</span>
+                              <div className="w-full max-w-14 rounded-t" title={`${t.h.kode_ro} — ${t.h.nama_ro}: ${t.lolos} dari ${t.jumlah} checklist Lolos`}
+                                style={{ height: `${t.persen}%`, minHeight: t.persen ? 2 : 0, backgroundColor: WARNA_HISTORI }} />
+                            </>}
+                      </div>))}
+                  </div>
+                </div>
+                <div className="mt-2 flex text-[11px]">
+                  {batang.map((t) => (
+                    <span key={t.kunci} title={`${t.h.kode_ro} — ${t.h.nama_ro}`}
+                      className={cx("flex-1 truncate px-1 text-center", t.sorot ? "font-semibold text-slate-800" : "text-slate-500")}>
+                      {t.label}<span className="block truncate text-[10px] font-normal">{t.h.kode_ro}</span>
+                    </span>))}
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="sr-only"><table>
+            <caption>Persentase checklist Lolos menurut Verifikator per PDF</caption>
+            <thead><tr><th scope="col">Histori</th><th scope="col">Pengajuan</th><th scope="col">Persen Lolos</th><th scope="col">Lolos / Jumlah</th></tr></thead>
+            <tbody>{batang.map((t) => <tr key={t.kunci}><td>{t.label}</td><td>{t.h.kode_ro} — {t.h.nama_ro} (PDF ke-{t.nomor})</td>
+              <td>{t.persen === null ? "Belum diverifikasi" : `${t.persen}%`}</td><td>{t.persen === null ? "—" : `${t.lolos} / ${t.jumlah}`}</td></tr>)}</tbody>
+          </table></div>
+        </div>
+      )}
+    </Panel>
   );
 }
 

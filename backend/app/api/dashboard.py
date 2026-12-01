@@ -1,5 +1,6 @@
 """Endpoint Dashboard + unduhan file berizin."""
 import uuid
+from collections import defaultdict
 
 from fastapi import APIRouter, Depends, Header
 from fastapi.responses import FileResponse
@@ -47,6 +48,30 @@ def _kategori_lolos(db: Session, revisi_ids: list[uuid.UUID]) -> list[dict]:
             + [{"kode": k, "nama": nm, "jumlah": n} for k, (nm, n) in hitung.items()])
 
 
+def _review_per_revisi(db: Session, usulan_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple]:
+    """Pemeriksaan per revisi = review berhasil (SELESAI) yang dibuat terakhir. Hasil: revisi → (review, final?, pengajuan,
+    nomor revisi)."""
+    review: dict[uuid.UUID, tuple] = {}
+    for rid, revisi_id, final, usulan_id, nomor in db.execute(
+            select(Review.id, Review.revisi_id, Review.difinalkan_at.is_not(None), Revisi.usulan_id, Revisi.nomor)
+            .join(Revisi, Revisi.id == Review.revisi_id)
+            .where(Revisi.usulan_id.in_(usulan_ids), Review.status == "SELESAI").order_by(Review.created_at)):
+        review[revisi_id] = (rid, final, usulan_id, nomor)
+    return review
+
+
+def _override_item(db: Session, review_ids: list[uuid.UUID]) -> dict[tuple, bool]:
+    """(review, item checklist) → nilai override ITEM aktif terakhir verifikator (True = terpenuhi). Nilai final item =
+    override ini bila ada, selain itu nilai AI (sama dengan app/nilai_final.py, O8)."""
+    override: dict[tuple, bool] = {}
+    for rid, iid, nilai in db.execute(
+            select(Override.review_id, Override.checklist_item_id, Override.nilai_sesudah)
+            .where(Override.review_id.in_(review_ids), Override.target == "ITEM", Override.dibatalkan_at.is_(None))
+            .order_by(Override.created_at)):
+        override[(rid, iid)] = nilai == TERPENUHI
+    return override
+
+
 def _checklist_tidak_lolos(db: Session, usulan_ids: list[uuid.UUID]) -> list[dict]:
     """Pengusul: item checklist yang Tidak Lolos pada pengajuan Satker-nya, dihitung per **pemeriksaan** = review berhasil
     terakhir di setiap revisi, termasuk revisi lama (docs/asumsi.md, desain.md §7 no. 75):
@@ -56,21 +81,11 @@ def _checklist_tidak_lolos(db: Session, usulan_ids: list[uuid.UUID]) -> list[dic
     Item yang dihapus permanen tidak ditampilkan (namanya tidak tersimpan). Output urut seperti menu Checklist."""
     if not usulan_ids:
         return []
-    review: dict[uuid.UUID, tuple] = {}  # revisi → (review, final?, pengajuan, nomor revisi); yang dibuat terakhir menang
-    for rid, revisi_id, final, usulan_id, nomor in db.execute(
-            select(Review.id, Review.revisi_id, Review.difinalkan_at.is_not(None), Revisi.usulan_id, Revisi.nomor)
-            .join(Revisi, Revisi.id == Review.revisi_id)
-            .where(Revisi.usulan_id.in_(usulan_ids), Review.status == "SELESAI").order_by(Review.created_at)):
-        review[revisi_id] = (rid, final, usulan_id, nomor)
+    review = _review_per_revisi(db, usulan_ids)
     if not review:
         return []
     final_per_review = {rid: final for rid, final, _, _ in review.values()}
-    override: dict[tuple, bool] = {}  # (review, item) → override ITEM aktif terakhir
-    for rid, iid, nilai in db.execute(
-            select(Override.review_id, Override.checklist_item_id, Override.nilai_sesudah)
-            .where(Override.review_id.in_(list(final_per_review)), Override.target == "ITEM", Override.dibatalkan_at.is_(None))
-            .order_by(Override.created_at)):
-        override[(rid, iid)] = nilai == TERPENUHI
+    override = _override_item(db, list(final_per_review))
     per_item: dict[uuid.UUID, dict] = {}
     for rid, iid, ai in db.execute(select(HasilItem.review_id, HasilItem.checklist_item_id, HasilItem.terpenuhi)
                                    .where(HasilItem.review_id.in_(list(final_per_review)))):
@@ -87,10 +102,46 @@ def _checklist_tidak_lolos(db: Session, usulan_ids: list[uuid.UUID]) -> list[dic
         .order_by(ChecklistItem.no_urut))]
 
 
+def _nama_tahap(nomor: int) -> str:
+    """Label tahap PDF di chart histori: revisi n = "Histori n" (Pengusul & Reviewer)."""
+    return f"Histori {nomor}"
+
+
+def _histori(db: Session, usulan: list[Usulan]) -> list[dict]:
+    """Chart histori (Pengusul & Reviewer): per pengajuan, persen item checklist yang Lolos menurut VERIFIKATOR saja di setiap
+    tahap PDF (Histori 1, Histori 2, …). Hanya pemeriksaan yang sudah difinalkan verifikator yang diberi persen; tahap lain
+    `persen` = null (belum diverifikasi). Nilai item = nilai final (override verifikator, selain itu nilai AI yang disetujui
+    saat finalisasi), sama dengan Checklist Tidak Lolos seri Verifikator. Urut pengajuan terbaru dibuat lebih dulu."""
+    if not usulan:
+        return []
+    ids = [u.id for u in usulan]
+    review = _review_per_revisi(db, ids)
+    final = [rid for rid, f, _, _ in review.values() if f]
+    override = _override_item(db, final)
+    hitung: dict[uuid.UUID, list[int]] = defaultdict(lambda: [0, 0])  # review → [lolos, jumlah item]
+    if final:
+        for rid, iid, ai in db.execute(select(HasilItem.review_id, HasilItem.checklist_item_id, HasilItem.terpenuhi)
+                                       .where(HasilItem.review_id.in_(final))):
+            h = hitung[rid]
+            h[0] += override.get((rid, iid), ai)
+            h[1] += 1
+    tahap: dict[uuid.UUID, list[dict]] = defaultdict(list)
+    for revisi_id, usulan_id, nomor in db.execute(select(Revisi.id, Revisi.usulan_id, Revisi.nomor)
+                                                   .where(Revisi.usulan_id.in_(ids)).order_by(Revisi.nomor)):
+        rid, f, _, _ = review.get(revisi_id, (None, False, None, None))
+        lolos, jumlah = hitung[rid] if f else (0, 0)
+        tahap[usulan_id].append({"nomor": nomor, "tahap": _nama_tahap(nomor), "lolos": lolos if f else None,
+                                 "jumlah": jumlah if f else None, "persen": round(lolos * 100 / jumlah, 1) if f and jumlah else None})
+    return [{"id": str(u.id), "kode_ro": u.kode_ro, "nama_ro": u.nama_ro, "satker_id": str(u.satker_id), "satker": u.satker.nama,
+             "tahap": tahap[u.id]} for u in sorted(usulan, key=lambda u: u.created_date, reverse=True)]
+
+
 @router.get("/dashboard")
 def dashboard(tahun: int | None = None, db: Session = Depends(sesi_db), p: Pengguna = Depends(wajib_role(PENGUSUL, REVIEWER))) -> dict:
     """Ringkasan Dashboard (hanya informasi, tanpa daftar tindakan), desain.md §7 no. 75. `tahun` = Tahun Anggaran pilihan
-    header (tanpa = semua tahun). Semua role: jumlah per status. Reviewer: `per_satker` (Total, Lolos, Tidak Lolos,
+    header (tanpa = semua tahun). Semua role: jumlah per status dan `histori` (chart persen checklist Lolos menurut
+    verifikator per tahap PDF tiap pengajuan; Pengusul = Satker sendiri, Reviewer = semua Satker, dipilih per Satker di
+    layar). Reviewer: `per_satker` (Total Pengajuan, Total RO = jumlah RO berbeda yang diajukan, Lolos, Tidak Lolos,
     Menunggu Verifikasi). Pengusul (Satker sendiri): `kategori_lolos` dan `checklist_tidak_lolos`.
     Pengusul & Reviewer saja (Admin tidak memiliki menu Dashboard → 403). Pengguna yang juga ber-role Admin melihat antrean
     AI, node aktif, dan perkiraan waktu selesai (desain §2.3)."""
@@ -101,14 +152,19 @@ def dashboard(tahun: int | None = None, db: Session = Depends(sesi_db), p: Pengg
     per_satker: dict[str, dict] = {}
     for u, r in baris:
         per_status[r.status] = per_status.get(r.status, 0) + 1
-        s = per_satker.setdefault(str(u.satker_id), {"satker": u.satker.nama, "total": 0, "lolos": 0, "tidak_lolos": 0, "menunggu": 0})
+        s = per_satker.setdefault(str(u.satker_id), {"satker_id": str(u.satker_id), "satker": u.satker.nama, "total": 0, "ro": set(),
+                                                     "lolos": 0, "tidak_lolos": 0, "menunggu": 0})
         s["total"] += 1
+        s["ro"].add(u.kode_ro)
         s["lolos"] += r.status == st.LOLOS
         s["tidak_lolos"] += r.status == st.TIDAK_LOLOS
         s["menunggu"] += r.status == st.MENUNGGU_VERIFIKASI
 
+    for s in per_satker.values():
+        s["total_ro"] = len(s.pop("ro"))
     data = {"total": len(baris), "per_status": per_status,
-            "per_satker": sorted(per_satker.values(), key=lambda s: s["satker"])}
+            "per_satker": sorted(per_satker.values(), key=lambda s: s["satker"]),
+            "histori": _histori(db, [u for u, _ in baris])}
     if not boleh_lihat_semua(p):
         data["kategori_lolos"] = _kategori_lolos(db, [r.id for _, r in baris if r.status == st.LOLOS])
         data["checklist_tidak_lolos"] = _checklist_tidak_lolos(db, [u.id for u, _ in baris])
