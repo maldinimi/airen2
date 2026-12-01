@@ -9,7 +9,7 @@ from sqlalchemy import func, select, text, update
 
 from app.db import SessionLokal
 from app.model import Elemen, File, Kategori, KategoriHistori, Panduan, Review, Revisi, Rujukan, Usulan
-from tests.conftest import RAB_CONTOH, TOR_CONTOH, buat_pdf, isian, jalankan_antrean, unggah
+from tests.conftest import RAB_CONTOH, TOR_CONTOH, buat_pdf, isi_master_ro, isian, jalankan_antrean, unggah
 
 TOR = buat_pdf(TOR_CONTOH)
 RAB = buat_pdf(["RINCIAN ANGGARAN BIAYA"], RAB_CONTOH)
@@ -192,7 +192,12 @@ def test_pengajuan_baru_keputusan_akhir_edit_dan_hapus_reviewer(klien):
     assert unggah(p, rab=RAB, **form).status_code == 400  # TOR kosong
     assert unggah(p, **form).status_code == 400  # keduanya kosong
     assert unggah(p, tor=TOR, rab=RAB, **{**form, "tahun_anggaran": form["tahun_anggaran"] + 3}).status_code == 400  # di luar ±2
-    lain = unggah(p, tor=TOR, rab=RAB, **{**form, "tahun_anggaran": form["tahun_anggaran"] + 1}).json()
+    # Pengajuan tahun X memakai Master RO tahun X: sebelum Master RO tahun depan diisi, RO yang sama ditolak.
+    depan = {**form, "tahun_anggaran": form["tahun_anggaran"] + 1}
+    r = unggah(p, tor=TOR, rab=RAB, **depan)
+    assert r.status_code == 400 and f"Tahun Anggaran {depan['tahun_anggaran']}" in r.json()["pesan"]
+    isi_master_ro(depan["tahun_anggaran"])
+    lain = unggah(p, tor=TOR, rab=RAB, **depan).json()
     assert lain["tahun_anggaran"] == form["tahun_anggaran"] + 1  # mengikuti Tahun Anggaran pilihan di bilah atas
     u = unggah(p, tor=TOR, rab=RAB, **form, ajukan=True).json()
     assert u["tor"] and u["rab"] and u["hierarki"]["ro"]["kode"] == "4490.EBA.994" and u["kategori_usulan"]["kode"] == "K1"
@@ -265,20 +270,23 @@ def test_pengajuan_mengikuti_master_ro(klien):
     p, reviewer = klien("pengusul"), klien("reviewer")
     form = isian(p)
     eba = next(x for x in reviewer.get("/api/master-ro").json() if x["tingkat"] == "KRO" and x["kode"] == "EBA")
-    ro = reviewer.post("/api/master-ro", json={"tingkat": "RO", "induk_id": eba["id"], "kode": "955", "nama": "Layanan Uji Baru"}).json()
+    # Satker pelaksana wajib (Revisi 7 Master RO): Satker akun `pengusul` (01.04), agar RO ini dapat dipilihnya.
+    satker = [next(s["id"] for s in reviewer.get("/api/satker").json() if s["kode_uke2"] == "01.04")]
+    ro = reviewer.post("/api/master-ro", json={"tingkat": "RO", "induk_id": eba["id"], "kode": "955", "nama": "Layanan Uji Baru",
+                                               "satker_ids": satker, "tahun_anggaran": form["tahun_anggaran"]}).json()
     pilihan_ro = lambda: [r["kode"] for g in p.get("/api/usulan/opsi/pengajuan").json()["hierarki"] for k in g["kegiatan"]  # noqa: E731
                           for x in k["kro"] if x["kode"] == "EBA" for r in x["ro"]]
     assert "955" in pilihan_ro()
     u = unggah(p, tor=TOR, rab=RAB, **{**form, "ro": "955"}).json()
     assert u["hierarki"]["ro"] == {"kode": "4490.EBA.955", "nama": "Layanan Uji Baru"} and u["kode_ro"] == "4490.EBA.955"
     assert reviewer.put(f"/api/master-ro/{ro['id']}", json={"tingkat": "RO", "induk_id": eba["id"], "kode": "955",
-                                                           "nama": "Layanan Uji Baru", "aktif": False}).status_code == 200
+                                                           "nama": "Layanan Uji Baru", "aktif": False, "satker_ids": satker}).status_code == 200
     assert "955" not in pilihan_ro()
     assert unggah(p, tor=TOR, rab=RAB, **{**form, "ro": "955"}).status_code == 400
     assert p.get(f"/api/usulan/{u['id']}").json()["hierarki"]["ro"]["nama"] == "Layanan Uji Baru"  # salinan usulan tetap
     # Induk Nonaktif: RO 994 sendiri masih Aktif, tetapi KRO EBA dinonaktifkan → ikut hilang dan ditolak.
     assert reviewer.put(f"/api/master-ro/{eba['id']}", json={"tingkat": "KRO", "induk_id": eba["induk_id"], "kode": "EBA",
-                                                             "nama": eba["nama"], "aktif": False}).status_code == 200
+                                                             "nama": eba["nama"], "aktif": False, "satker_ids": satker}).status_code == 200
     assert "994" not in pilihan_ro() and unggah(p, tor=TOR, rab=RAB, **form).status_code == 400
 
 
@@ -454,7 +462,18 @@ def test_dashboard_pengusul_checklist_kategori_dan_tahun(klien):
     # Reviewer: tanpa data khusus Pengusul; Menunggu Verifikasi di ringkasan per Satker
     rv = reviewer.get("/api/dashboard", params={"tahun": tahun}).json()
     assert "checklist_tidak_lolos" not in rv and "kategori_lolos" not in rv
-    assert [{k: v for k, v in x.items() if k != "satker"} for x in rv["per_satker"]] == [{"total": 1, "lolos": 1, "tidak_lolos": 0, "menunggu": 0}]
+    assert [{k: v for k, v in x.items() if k not in ("satker", "satker_id")} for x in rv["per_satker"]] == [
+        {"total": 1, "total_ro": 1, "lolos": 1, "tidak_lolos": 0, "menunggu": 0}]
+
+    # Histori Pemeriksaan: persen checklist Lolos menurut VERIFIKATOR per tahap PDF (nilai final pemeriksaan yang final).
+    persen = lambda a: round(sum(i["terpenuhi"] for i in a["item"]) * 100 / len(a["item"]), 1)  # noqa: E731
+    harap_histori = [{"tahap": "Histori 1", "persen": persen(a1)}, {"tahap": "Histori 2", "persen": 100.0}]
+    for dsb in (d, rv):  # Pengusul (Satker sendiri) & Reviewer (semua Satker; dipilih per Satker di layar)
+        h = next(x for x in dsb["histori"] if x["id"] == u["id"])
+        assert [{k: t[k] for k in ("tahap", "persen")} for t in h["tahap"]] == harap_histori
+        assert h["satker_id"] == rv["per_satker"][0]["satker_id"]
+    assert harap_histori[0]["persen"] < 100  # item pertama ditolak verifikator
+    assert lain["histori"] == []
 
 
 def test_kategori_crud_riwayat_dan_hapus_permanen(klien):
@@ -747,3 +766,99 @@ def test_ajukan_bersamaan_diproses_bergiliran(klien):
     with SessionLokal() as db:
         assert db.scalar(select(func.count()).select_from(Review).join(Revisi, Revisi.id == Review.revisi_id)
                          .where(Revisi.usulan_id == uid)) == 0
+
+
+def test_pengajuan_hanya_ro_satker_pengusul(klien):
+    """Form Pengajuan: Pengusul hanya mendapat RO yang Satker pelaksananya (menu Master RO) mencakup Satker akunnya, beserta
+    induknya; jenjang tanpa RO itu disembunyikan; RO Satker lain ditolak saat dikirim. Reviewer melihat semua RO."""
+    p, p_b, reviewer = klien("pengusul"), klien("pengusul_b"), klien("reviewer")
+    form = isian(p)
+    satker = {s["kode_uke2"]: s["id"] for s in reviewer.get("/api/satker").json()}
+    eba = next(x for x in reviewer.get("/api/master-ro").json() if x["tingkat"] == "KRO" and x["kode"] == "EBA")
+    keg = next(x for x in reviewer.get("/api/master-ro").json() if x["tingkat"] == "KEGIATAN" and x["kode"] == "4490")
+    tambah = lambda **x: reviewer.post("/api/master-ro", json={"tahun_anggaran": form["tahun_anggaran"], **x}).json()  # noqa: E731
+    # RO 956 milik 01.04 saja; KRO EBC berisi RO 001 milik Satker lain (01.01) → bagi `pengusul` KRO EBC tidak tampil.
+    tambah(tingkat="RO", induk_id=eba["id"], kode="956", nama="Layanan Satker A", satker_ids=[satker["01.04"]])
+    ebc = tambah(tingkat="KRO", induk_id=keg["id"], kode="EBC", nama="KRO Satker Lain")
+    tambah(tingkat="RO", induk_id=ebc["id"], kode="001", nama="RO Satker Lain", satker_ids=[satker["01.01"]])
+
+    def pilihan(c) -> dict[str, list[str]]:
+        """KRO → daftar RO di pohon form Pengajuan untuk Kegiatan 4490."""
+        pohon = c.get("/api/usulan/opsi/pengajuan").json()["hierarki"]
+        return {x["kode"]: [r["kode"] for r in x["ro"]] for g in pohon for k in g["kegiatan"] if k["kode"] == "4490" for x in k["kro"]}
+    # KRO EBD (tanpa RO) & EBC (RO Satker lain) disembunyikan; hanya EBA berisi RO 01.04.
+    assert set(pilihan(p)) == {"EBA"} and "956" in pilihan(p)["EBA"]
+    assert "956" not in pilihan(p_b)["EBA"] and "EBC" not in pilihan(p_b)  # 01.06: hanya RO uji 962 & 994
+    assert set(pilihan(reviewer)) >= {"EBA", "EBC"} and "956" in pilihan(reviewer)["EBA"]
+
+    r = unggah(p_b, tor=TOR, rab=RAB, **{**form, "ro": "956"})
+    assert r.status_code == 400 and "bukan RO Satuan Kerja Anda" in r.json()["pesan"]
+    assert unggah(p, tor=TOR, rab=RAB, **{**form, "ro": "956"}).status_code == 200
+
+
+def test_pengajuan_filter_satker_role_ganda_dan_edit_reviewer(klien):
+    """Filter RO mengikuti Satker PEMILIK pengajuan: akun ber-role ganda Pengusul + Reviewer disaring menurut Satker
+    akunnya saat Pengajuan Baru; Edit Reviewer disaring menurut Satker pengusul, RO baru harus milik Satker itu, dan jalur
+    tersimpan tetap tampil & dapat dipertahankan walau RO-nya kini Nonaktif."""
+    p, reviewer, admin = klien("pengusul"), klien("reviewer"), klien("admin", "GantiSegera!2026")
+    form = isian(p)
+    satker = {s["kode_uke2"]: s["id"] for s in reviewer.get("/api/satker").json()}
+    eba = next(x for x in reviewer.get("/api/master-ro").json() if x["tingkat"] == "KRO" and x["kode"] == "EBA")
+    ta = form["tahun_anggaran"]
+    ro_a = reviewer.post("/api/master-ro", json={"tingkat": "RO", "induk_id": eba["id"], "kode": "958", "nama": "RO Satker A",
+                                                 "satker_ids": [satker["01.04"]], "tahun_anggaran": ta}).json()
+    reviewer.post("/api/master-ro", json={"tingkat": "RO", "induk_id": eba["id"], "kode": "959", "nama": "RO Satker Lain",
+                                          "satker_ids": [satker["01.01"]], "tahun_anggaran": ta})
+    ro_eba = lambda c, qs="": [r["kode"] for g in c.get(f"/api/usulan/opsi/pengajuan{qs}").json()["hierarki"]  # noqa: E731
+                               for k in g["kegiatan"] for x in k["kro"] if x["kode"] == "EBA" for r in x["ro"]]
+
+    # Role ganda (Pengusul + Reviewer, Satker 01.06): Pengajuan Baru disaring menurut Satker akunnya.
+    r = admin.post("/api/pengguna", json={"username": "ganda", "roles": ["PENGUSUL", "REVIEWER"], "satker_id": satker["01.06"],
+                                          "aktif": True, "password": "Rahasia!2026"})
+    assert r.status_code == 200, r.text
+    ganda = klien("ganda", "Rahasia!2026")
+    assert "958" not in ro_eba(ganda) and "959" not in ro_eba(ganda) and "994" in ro_eba(ganda)
+
+    # Edit Reviewer: pilihan = RO Satker pengusul (01.04); RO Satker lain ditolak saat disimpan.
+    u = unggah(p, tor=TOR, rab=RAB, **{**form, "ro": "958"}).json()
+    qs = f"?usulan_id={u['id']}"
+    assert "958" in ro_eba(reviewer, qs) and "959" not in ro_eba(reviewer, qs)
+    assert p.get(f"/api/usulan/opsi/pengajuan{qs}").status_code == 403  # hanya Reviewer
+    ubah = lambda ro: reviewer.put(f"/api/usulan/{u['id']}", data={**{k: str(v) for k, v in form.items() if k != "tahun_anggaran"},  # noqa: E731
+                                                                   "ro": ro})
+    r = ubah("959")
+    assert r.status_code == 400 and "bukan RO Satuan Kerja pengusul" in r.json()["pesan"]
+
+    # RO tersimpan kini Nonaktif: tetap tampil di pilihan Edit dan dapat dipertahankan (hanya kategori yang divalidasi).
+    assert reviewer.put(f"/api/master-ro/{ro_a['id']}", json={**ro_a, "satker_ids": [satker["01.04"]], "aktif": False}).status_code == 200
+    assert "958" in ro_eba(reviewer, qs) and "958" not in ro_eba(p)
+    r = ubah("958")
+    assert r.status_code == 200, r.text
+    assert reviewer.get(f"/api/usulan/{u['id']}").json()["hierarki"]["ro"] == {"kode": "4490.EBA.958", "nama": "RO Satker A"}
+
+
+def test_dashboard_histori_belum_final_dan_total_ro(klien):
+    """Histori Pemeriksaan: tahap yang belum difinalkan verifikator tanpa persen (bukan hasil AI); Total RO per Satker =
+    jumlah RO berbeda yang diajukan (dua pengajuan RO yang sama = 1 RO)."""
+    pengusul, u = _usulan_diajukan(klien)
+    _usulan_diajukan(klien)  # RO yang sama (jalur uji)
+    jalankan_antrean()
+    reviewer = klien("reviewer")
+    d = reviewer.get("/api/dashboard").json()
+    s = d["per_satker"][0]
+    assert s["total"] == 2 and s["total_ro"] == 1
+    h = next(x for x in pengusul.get("/api/dashboard").json()["histori"] if x["id"] == u["id"])
+    assert h["tahap"] == [{"nomor": 1, "tahap": "Histori 1", "lolos": None, "jumlah": None, "persen": None}]
+
+
+def test_opsi_pengajuan_hierarki_tersimpan_tidak_lengkap(klien):
+    """Edit Reviewer atas usulan lama yang hierarkinya tidak lengkap tidak gagal 500 (jalur tersimpan dilewati)."""
+    from app.db import SessionLokal
+    from app.model import Usulan
+    reviewer = klien("reviewer")
+    pengusul, u = _usulan_diajukan(klien)
+    with SessionLokal() as db:
+        db.get(Usulan, uuid.UUID(u["id"])).hierarki = {"ro": {"kode": "4490.EBA.994", "nama": "Layanan Perkantoran"}}
+        db.commit()
+    r = reviewer.get("/api/usulan/opsi/pengajuan", params={"usulan_id": u["id"]})
+    assert r.status_code == 200, r.text
