@@ -48,12 +48,12 @@ export function AksiUsulan({ u }: { u: BarisUsulan }) {
     onSuccess: () => { setKonfirmasi(false); qc.invalidateQueries(); },
   });
   const diverifikasi = ["LOLOS", "TIDAK_LOLOS"].includes(u.status);
-  const ubah = reviewer ? (diverifikasi ? null : `/usulan/${u.id}/parameter`) : bolehUbahDokumen(u) ? `/usulan/${u.id}/ubah` : null;
+  const ubah = reviewer ? (diverifikasi ? null : `/pengajuan/${u.id}/parameter`) : bolehUbahDokumen(u) ? `/pengajuan/${u.id}/ubah` : null;
   const tombol = "rounded-lg p-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-utama-100";
   return (
     <div className="flex items-center justify-center">
       <button type="button" className={cx(tombol, "text-emerald-600 hover:bg-emerald-50")} title="Detail" aria-label={`Detail ${u.kode_ro}`}
-        onClick={() => nav(`/usulan/${u.id}`)}><Eye className="size-4" /></button>
+        onClick={() => nav(`/pengajuan/${u.id}`)}><Eye className="size-4" /></button>
       {ubah && (
         <button type="button" className={cx(tombol, "text-utama-600 hover:bg-utama-50")} title="Edit" aria-label={`Edit ${u.kode_ro}`}
           onClick={() => nav(ubah)}><Pencil className="size-4" /></button>

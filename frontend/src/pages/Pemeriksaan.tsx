@@ -137,7 +137,7 @@ function Isi({ r, simpan }: { r: DetailReview; simpan: (d: DetailReview) => void
   return (
     <div className="w-full space-y-4">
       <div>
-        <Link to={`/usulan/${r.usulan.id}`} className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
+        <Link to={`/pengajuan/${r.usulan.id}`} className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
           <ArrowLeft className="size-4" />Detail Pengajuan</Link>
         {/* Kiri: judul, kode & nama RO, lalu Status. Kanan atas: kartu AI & Verifikator, selalu sejajar judul di ukuran
             layar apa pun (tidak turun ke baris baru): judul yang mengecil dan patah baris, kartu paling lebar 60% dan boleh
@@ -220,7 +220,7 @@ function Isi({ r, simpan }: { r: DetailReview; simpan: (d: DetailReview) => void
       {r.final && <HasilAkhir lolos={r.label!.final === "LOLOS"} oleh={r.difinalkan_oleh} at={r.difinalkan_at} catatan={catatanAkhir?.teks} />}
       {r.boleh_unggah_revisi && (
         <div className="flex justify-end">
-          <Link to={`/usulan/${r.usulan.id}/ubah`}><Tombol><Upload className="size-4" />Unggah Perbaikan</Tombol></Link>
+          <Link to={`/pengajuan/${r.usulan.id}/ubah`}><Tombol><Upload className="size-4" />Unggah Perbaikan</Tombol></Link>
         </div>
       )}
     </div>

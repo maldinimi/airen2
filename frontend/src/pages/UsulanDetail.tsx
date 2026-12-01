@@ -1,4 +1,4 @@
-/** Detail usulan (`/usulan/:id`, desain.md §7 no. 36 & 38): parameter hierarki anggaran + Histori Dokumen per revisi (urut naik).
+/** Detail usulan (`/pengajuan/:id`, desain.md §7 no. 36 & 38): parameter hierarki anggaran + Histori Dokumen per revisi (urut naik).
  *  Aksi per revisi → halaman Pemeriksaan: Reviewer "Review" bila menunggu verifikasi, Pengusul "Perbaiki" bila revisi
  *  terbaru Tidak Lolos (tombol Unggah Perbaikan ada di bawah halaman Pemeriksaan), selain itu ikon mata (Detail). */
 import { useQuery } from "@tanstack/react-query";
@@ -42,9 +42,9 @@ export default function UsulanDetail() {
   return (
     <div className="w-full space-y-4">
       <div>
-        <Link to="/usulan" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800"><ArrowLeft className="size-4" />Pengajuan</Link>
+        <Link to="/pengajuan" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800"><ArrowLeft className="size-4" />Pengajuan</Link>
         <Judul judul="Detail Pengajuan" sub={`${u.kode_ro} — ${u.nama_ro}`}
-          aksi={bolehUbahDokumen(u) && <Link to={`/usulan/${u.id}/ubah`}><Tombol><Pencil className="size-4" />Edit</Tombol></Link>} />
+          aksi={bolehUbahDokumen(u) && <Link to={`/pengajuan/${u.id}/ubah`}><Tombol><Pencil className="size-4" />Edit</Tombol></Link>} />
       </div>
       <Kartu className="space-y-3 p-5">
         <h2 className="font-semibold text-slate-900">Parameter Hierarki Anggaran RKA-K/L</h2>

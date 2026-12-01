@@ -17,13 +17,17 @@ import { TabelGeser } from "../components/TabelData";
 type Opsi = { satker: Satker[]; tahun: number[]; kategori: string[]; status: { kode: string; nama: string }[] };
 // Kunci filter (= parameter API) sesuai kolom tabel, kecuali No & Aksi.
 const KOSONG = { satker: "", q: "", dokumen: "", status: "", tanggal: "" };
+// Ikon Reset berputar satu putaran berlawanan jarum jam (sama dengan Form Filter menu lain, components/TabelData.tsx).
+// Form filter dibuat ulang setiap filter berubah (`key`), jadi putaran dijalankan saat form muncul kembali sesudah Reset:
+// `jumlahReset` naik setiap Reset yang mengosongkan sesuatu, `sudahDiputar` mencatat putaran yang sudah dijalankan.
+let sudahDiputar = 0;
 type Saring = typeof KOSONG;
 // Kolom yang dapat diurutkan → nilai `urut` API.
 const KOLOM: [string, string | null][] = [["No", null], ["Satuan Kerja", "satker"], ["Rincian Output", "rincian"], ["Dokumen", "dokumen"],
   ["Status", "status"], ["Tanggal Pengajuan", "tanggal"], ["Aksi", null]];
 
 export default function UsulanList() {
-  const { punya, pengguna } = useAuth();
+  const { punya } = useAuth();
   const [sp, setSp] = useSearchParams();
   // Tahun dipilih di header (components/Layout.tsx), bukan di URL halaman ini.
   const { tahun } = useOutletContext<KonteksLayout>();
@@ -46,6 +50,7 @@ export default function UsulanList() {
   const adaFilter = Object.values(terpasang).some(Boolean);
   // Form filter awalnya terlipat; tetap terbuka bila URL sudah berisi filter. Di induk agar tidak terlipat lagi saat form dipasang ulang.
   const [bukaFilter, setBukaFilter] = useState(adaFilter);
+  const [jumlahReset, setJumlahReset] = useState(sudahDiputar);
   const opsi = useQuery({ queryKey: ["opsi-filter"], queryFn: () => api.get<Opsi>("/api/usulan/opsi/filter") });
   const data = useQuery({
     queryKey: ["usulan", f],
@@ -70,16 +75,15 @@ export default function UsulanList() {
   return (
     <div>
       {/* Pengusul hanya melihat usulan Satker-nya (dibatasi backend); Reviewer melihat semua Satker. */}
-      <Judul judul="Pengajuan" sub={punya("REVIEWER") ? "Histori pengajuan seluruh Satuan Kerja."
-        : `Histori pengajuan ${pengguna?.satker?.nama ?? "Satuan Kerja Anda"}.`}
-        aksi={punya("PENGUSUL") && <Link to="/usulan/baru"><Tombol><Plus className="size-4" />Pengajuan Baru</Tombol></Link>} />
+      <Judul judul="Pengajuan"
+        aksi={punya("PENGUSUL") && <Link to="/pengajuan/baru"><Tombol><Plus className="size-4" />Pengajuan Baru</Tombol></Link>} />
       <FormFilter key={JSON.stringify(terpasang)} terpasang={terpasang} terapkan={terapkan} status={opsi.data?.status ?? []}
-        buka={bukaFilter} setBuka={setBukaFilter}
+        buka={bukaFilter} setBuka={setBukaFilter} jumlahReset={jumlahReset} onReset={() => setJumlahReset((n) => n + 1)}
         info={data.data ? `Menampilkan ${data.data.data.length} dari ${data.data.total} pengajuan` : ""} />
 
       {data.isLoading ? <Memuat /> : data.error ? <Peringatan>{(data.error as Error).message}</Peringatan> : !data.data?.data.length ? (
         adaFilter ? <Kosong>Tidak ada pengajuan yang sesuai dengan filter.</Kosong>
-          : <Kosong>Belum ada pengajuan{punya("PENGUSUL") && <> — <Link className="text-utama-600 underline" to="/usulan/baru">buat pengajuan pertama</Link></>}.</Kosong>
+          : <Kosong>Belum ada pengajuan{punya("PENGUSUL") && <> — <Link className="text-utama-600 underline" to="/pengajuan/baru">buat pengajuan pertama</Link></>}.</Kosong>
       ) : (
         <>
           <div ref={daftar} className="flex flex-col" style={{ minHeight: cadang.kunci === kunciTinggi ? cadang.tinggi : undefined }}>
@@ -145,10 +149,17 @@ export default function UsulanList() {
 
 /** Form filter per kolom (seperti Form Filter Panduan): isian baru dipakai setelah "Terapkan"; "Reset" mengosongkan
  *  semua filter. Dapat dilipat. */
-function FormFilter({ terpasang, terapkan, status, info, buka, setBuka }: {
+function FormFilter({ terpasang, terapkan, status, info, buka, setBuka, jumlahReset, onReset }: {
   terpasang: Saring; terapkan: (x: Saring) => void; status: { kode: string; nama: string }[]; info: string;
-  buka: boolean; setBuka: (b: boolean) => void;
+  buka: boolean; setBuka: (b: boolean) => void; jumlahReset: number; onReset: () => void;
 }) {
+  const ikonReset = useRef<SVGSVGElement>(null);
+  useLayoutEffect(() => {
+    if (jumlahReset <= sudahDiputar) return;
+    sudahDiputar = jumlahReset;
+    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      ikonReset.current?.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(-360deg)" }], { duration: 500, easing: "ease-out" });
+  }, [jumlahReset]);
   // Di draf, tanggal berupa teks dd/mm/yyyy; di URL/API berupa ISO yyyy-mm-dd.
   const [draf, setDraf] = useState({ ...terpasang, tanggal: keTeks(terpasang.tanggal) });
   const [galatTgl, setGalatTgl] = useState(false);
@@ -196,7 +207,10 @@ function FormFilter({ terpasang, terapkan, status, info, buka, setBuka }: {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-sm text-slate-600">{info}</span>
             <div className="flex flex-wrap gap-2">
-              <Tombol type="button" varian="sekunder" onClick={() => { setDraf(KOSONG); terapkan(KOSONG); }}><RotateCcw className="size-4" />Reset</Tombol>
+              <Tombol type="button" varian="sekunder" onClick={() => {
+                if (Object.values(draf).some((v) => v) || Object.values(terpasang).some((v) => v)) onReset();
+                setDraf(KOSONG); terapkan(KOSONG);
+              }}><RotateCcw ref={ikonReset} className="size-4" />Reset</Tombol>
               <Tombol type="submit"><Filter className="size-4" />Terapkan</Tombol>
             </div>
           </div>
