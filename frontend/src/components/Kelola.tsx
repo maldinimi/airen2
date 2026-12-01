@@ -14,13 +14,23 @@ import { Judul, Kartu, Lencana, Peringatan, Tombol, cx } from "../ui";
 
 export type Opsi = { nilai: string; label: string };
 
-/** Dropdown yang selalu terbuka ke bawah (tinggi terbatas, bisa di-scroll). Bukan <select> bawaan: untuk daftar
- *  panjang browser membuka <select> ke atas bila ruang di bawah sempit. */
+/** Ruang minimum (px) di bawah tombol agar daftar pilihan nyaman di-scroll; kurang dari ini halaman digeser dulu. */
+const RUANG_BAWAH_MIN = 280;
+
+/** Dropdown yang selalu terbuka ke bawah (bisa di-scroll). Bukan <select> bawaan: untuk daftar panjang browser membuka
+ *  <select> ke atas bila ruang di bawah sempit. Tinggi daftar dibatasi sisa layar di bawah tombol (tidak keluar layar /
+ *  tertutup taskbar), dan bila tombol terlalu dekat tepi bawah, halaman digeser dulu agar tombol di tengah layar. */
 export function PilihBawah({ opsi, nilai, ubah, kosong = "— tidak ada —", disabled }: {
   opsi: Opsi[]; nilai: string; ubah: (nilai: string) => void; kosong?: string | null; disabled?: boolean;
 }) {
   const [buka, setBuka] = useState(false);
   const daftarRef = useRef<HTMLDivElement>(null);
+  const tombolRef = useRef<HTMLButtonElement>(null);
+  const gantiBuka = (b: boolean) => {
+    const t = tombolRef.current;
+    if (b && t && window.innerHeight - t.getBoundingClientRect().bottom < RUANG_BAWAH_MIN) t.scrollIntoView({ block: "center" });
+    setBuka(b);
+  };
   const terpilih = opsi.find((o) => o.nilai === nilai);
   const tombolOpsi = (o: Opsi) => (
     <button key={o.nilai || "kosong"} type="button" role="option" aria-selected={o.nilai === nilai} onClick={() => { ubah(o.nilai); setBuka(false); }}
@@ -30,16 +40,18 @@ export function PilihBawah({ opsi, nilai, ubah, kosong = "— tidak ada —", di
         o.nilai === nilai && "bg-utama-600 text-white group-hover:bg-transparent group-hover:text-slate-900")}>{o.label}</button>
   );
   return (
-    <Pop.Root open={buka} onOpenChange={setBuka}>
-      <Pop.Trigger type="button" disabled={disabled} className="flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-slate-300 bg-white px-3 text-left text-sm shadow-sm focus:border-utama-500 focus:outline-none focus:ring-2 focus:ring-utama-100 disabled:bg-slate-100 disabled:text-slate-500">
+    <Pop.Root open={buka} onOpenChange={gantiBuka}>
+      <Pop.Trigger ref={tombolRef} type="button" disabled={disabled} className="flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-slate-300 bg-white px-3 text-left text-sm shadow-sm focus:border-utama-500 focus:outline-none focus:ring-2 focus:ring-utama-100 disabled:bg-slate-100 disabled:text-slate-500">
         <span className={cx("truncate", !terpilih && "text-slate-500")}>{terpilih?.label ?? kosong ?? "— pilih —"}</span>
         <ChevronDown className="size-4 shrink-0 text-slate-500" aria-hidden />
       </Pop.Trigger>
       <Pop.Portal>
-        <Pop.Content side="bottom" align="start" sideOffset={4} avoidCollisions={false}
+        <Pop.Content side="bottom" align="start" sideOffset={4} avoidCollisions={false} collisionPadding={16}
           onOpenAutoFocus={(e) => { e.preventDefault(); daftarRef.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "center" }); }}
           className="z-50 w-[var(--radix-popover-trigger-width)] rounded-lg border border-slate-200 bg-white shadow-xl">
-          <div ref={daftarRef} role="listbox" className="group max-h-80 overflow-y-auto p-1">
+          {/* Tinggi maks = 20rem atau sisa layar di bawah tombol (dikurangi collisionPadding), mana yang lebih kecil. */}
+          <div ref={daftarRef} role="listbox"
+            className="group max-h-[min(20rem,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain p-1">
             {kosong !== null && tombolOpsi({ nilai: "", label: kosong })}
             {opsi.map(tombolOpsi)}
           </div>
@@ -61,6 +73,17 @@ export function daftarUke1(daftar: Pick<Satker, "kode_uke1" | "unit_kerja">[]): 
   }
   return [...hasil.values()];
 }
+
+/** Pilihan Satker dua langkah (Unit Kerja → Satuan Kerja) di form Pengguna & Master RO. `TANPA_UK` = nilai pilihan untuk
+ *  Satker yang Unit Kerja-nya kosong. */
+export const TANPA_UK = "__tanpa";
+export const nilaiUnitKerja = (s: Pick<Satker, "unit_kerja">) => s.unit_kerja || TANPA_UK;
+/** Unit Kerja unik (urut daftar) dengan label "01 — SEKRETARIAT JENDERAL". */
+export const opsiUnitKerja = (daftar: Satker[]): Opsi[] => [...new Map(daftar.map((s) => [s.unit_kerja ?? "", s.kode_uke1 ?? ""]))]
+  .map(([uk, kode]) => ({ nilai: uk || TANPA_UK, label: uk ? [kode, uk].filter(Boolean).join(" — ") : "Tanpa Unit Kerja" }));
+/** Label Satuan Kerja "01.04 — BIRO PERENCANAAN", ditandai " (Nonaktif)" bila Nonaktif. */
+export const labelSatker = (s: Satker) =>
+  `${[s.kode_uke2, s.nama || "(tanpa nama)"].filter(Boolean).join(" — ")}${s.aktif === false ? " (Nonaktif)" : ""}`;
 
 export const LencanaAktif = ({ aktif }: { aktif: boolean }) => aktif
   ? <Lencana className="bg-emerald-50 text-emerald-700 ring-emerald-300">Aktif</Lencana>

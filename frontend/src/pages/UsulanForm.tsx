@@ -1,9 +1,9 @@
 /** Form usulan (desain.md §7 no. 36 & 38):
- *  - `baru` (`/usulan/baru`, Pengusul): A. Hierarki anggaran RKA-K/L bertingkat, B. Kategori + Deskripsi otomatis,
+ *  - `baru` (`/pengajuan/baru`, Pengusul): A. Hierarki anggaran RKA-K/L bertingkat, B. Kategori + Deskripsi otomatis,
  *    C. PDF TOR dan RAB (keduanya wajib).
- *  - `ubah` (`/usulan/:id/ubah`, Pengusul): hanya PDF pengganti — Gagal = kirim ulang (TOR dan/atau RAB),
+ *  - `ubah` (`/pengajuan/:id/ubah`, Pengusul): hanya PDF pengganti — Gagal = kirim ulang (TOR dan/atau RAB),
  *    Tidak Lolos = revisi (TOR dan RAB wajib, desain.md §7 no. 51).
- *  - `parameter` (`/usulan/:id/parameter`, Reviewer): betulkan hierarki & kategori; TOR/RAB pengganti (opsional) menjadi
+ *  - `parameter` (`/pengajuan/:id/parameter`, Reviewer): betulkan hierarki & kategori; TOR/RAB pengganti (opsional) menjadi
  *    revisi baru yang langsung direview AI.
  *  Kolom wajib yang kosong ditandai merah + pop-up singkat; sebelum dikirim → pop-up "Apakah Anda Yakin?". */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -31,8 +31,13 @@ const lepasAwalan = (kode: string, induk: string) => (kode.startsWith(`${induk}.
 
 export default function UsulanForm({ mode }: { mode: Mode }) {
   const { id } = useParams();
-  const opsi = useQuery({ queryKey: ["opsi-pengajuan"], queryFn: () => api.get<Opsi>("/api/usulan/opsi/pengajuan"), enabled: mode !== "ubah" });
+  const { tahun } = useOutletContext<KonteksLayout>();
   const ada = useQuery({ queryKey: ["usulan", id], queryFn: () => api.get<BarisUsulan>(`/api/usulan/${id}`), enabled: mode !== "baru" });
+  // Pilihan hierarki = Master RO Tahun Anggaran pengajuan: Pengajuan Baru = tahun bilah atas; Edit Reviewer = tahun &
+  // Satker usulan itu (backend memakai `usulan_id`, termasuk jalur yang sedang tersimpan).
+  const qs = mode === "parameter" ? `usulan_id=${id}` : `tahun=${tahun}`;
+  const opsi = useQuery({ queryKey: ["opsi-pengajuan", qs], queryFn: () => api.get<Opsi>(`/api/usulan/opsi/pengajuan?${qs}`),
+    enabled: mode !== "ubah" });
   if (opsi.isLoading || ada.isLoading) return <Memuat />;
   if (opsi.error || ada.error) return <Peringatan>{((opsi.error ?? ada.error) as Error).message}</Peringatan>;
   if (mode !== "baru" && !ada.data) return <Kosong>Pengajuan tidak ditemukan.</Kosong>;
@@ -112,7 +117,7 @@ function Isi({ mode, opsi, u }: { mode: Mode; opsi?: Opsi; u?: BarisUsulan }) {
         else await api.put(`/api/usulan/${u!.id}/draf`, fd);
       }
       await qc.invalidateQueries();
-      nav(u ? `/usulan/${u.id}` : "/usulan");
+      nav(u ? `/pengajuan/${u.id}` : "/pengajuan");
     } catch (err) { setGalat((err as Error).message); }
     finally { setMemuat(false); setPeriksa(false); }
   };
@@ -129,7 +134,7 @@ function Isi({ mode, opsi, u }: { mode: Mode; opsi?: Opsi; u?: BarisUsulan }) {
   return (
     <div className="w-full space-y-4">
       <div>
-        <Link to={u ? `/usulan/${u.id}` : "/usulan"} className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
+        <Link to={u ? `/pengajuan/${u.id}` : "/pengajuan"} className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
           <ArrowLeft className="size-4" />Kembali</Link>
         <Judul judul={mode === "baru" ? "Pengajuan Baru" : mode === "parameter" ? "Edit Pengajuan" : revisi ? "Unggah Perbaikan" : "Ganti Dokumen"}
           sub={u ? `${u.kode_ro} — ${u.nama_ro}` : `Tahun Anggaran ${tahun}`} />

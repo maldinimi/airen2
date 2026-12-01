@@ -1,6 +1,6 @@
 """Endpoint Modul A — usulan, revisi, pengajuan review, riwayat."""
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File as FormFile, Form, Query, Request, UploadFile
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, aliased
 from app import status as st
 from app.akses import (PENGUSUL, REVIEWER, boleh_kelola_usulan, boleh_lihat_semua, boleh_lihat_usulan, pastikan,
                        pengguna_saat_ini, wajib_role)
+from app.api.master_ro import kunci_ro_satker
 from app.audit import catat
 from app.db import sesi_db
 from app.galat import Galat
@@ -18,17 +19,9 @@ from app.checklist import kunci_kode
 from app.model import (CatatanItem, CatatanReviewer, Elemen, HasilItem, HasilKategori, Job, Kategori, MasterRO, Override, Pengguna,
                        Rekomendasi, Review, ReviewKategori, ReviewPanduan, Revisi, Rujukan, Satker, Usulan)
 from app.penyimpanan import hapus_berkas, hapus_file_tak_terpakai, simpan_unggahan
+from app.tahun import tahun_berjalan, tahun_sah
 
 router = APIRouter(prefix="/api/usulan", tags=["usulan"])
-WIB = timezone(timedelta(hours=7))  # tanpa musim panas, jadi offset tetap cukup (tidak butuh tzdata)
-
-
-def tahun_berjalan() -> int:
-    """Tahun berjalan menurut WIB, sama dengan pilihan Tahun Anggaran di bilah atas (components/Layout.tsx). Dengan jam UTC,
-    pada 1 Januari 00.00–07.00 WIB tahun terakhir di bilah atas ditolak."""
-    return datetime.now(WIB).year
-
-
 def revisi_terbaru():
     """Subquery nomor revisi terbaru per usulan (alias agar tidak ter-korelasi dengan join Revisi utama)."""
     r2 = aliased(Revisi)
@@ -122,12 +115,16 @@ JENJANG = (("kode_program", "program", "kegiatan"), ("kode_kegiatan", "kegiatan"
            ("kode_ro", "ro", None))
 
 
-def _pohon(db: Session) -> list[dict]:
+def _pohon(db: Session, tahun: int, hanya_ro: set | None = None) -> list[dict]:
     """Pohon Program → Kegiatan → KRO → RO dari menu Master RO untuk form Pengajuan. Hanya data Aktif yang induknya juga
-    Aktif (Nonaktif tidak dapat dipilih). Kode per jenjang apa adanya, mis. KRO "EBA", RO "994"."""
+    Aktif (Nonaktif tidak dapat dipilih). Kode per jenjang apa adanya, mis. KRO "EBA", RO "994".
+    Hanya Master RO Tahun Anggaran `tahun` (pengajuan tahun X memakai Master RO tahun X).
+    `hanya_ro` = kunci RO yang boleh dipilih (Pengusul: RO Satker-nya); Program/Kegiatan/KRO tanpa RO itu disembunyikan."""
     akar: dict[str, dict] = {}
     # Urut kode: baris induk (kode jenjang bawah kosong) selalu sebelum turunannya.
-    for m in db.scalars(select(MasterRO).where(MasterRO.aktif).order_by(*(getattr(MasterRO, k) for k, _, _ in JENJANG))):
+    for m in db.scalars(select(MasterRO).where(MasterRO.aktif, MasterRO.tahun_anggaran == tahun).order_by(*(getattr(MasterRO, k) for k, _, _ in JENJANG))):
+        if hanya_ro is not None and m.kode_ro and (m.kode_program, m.kode_kegiatan, m.kode_kro, m.kode_ro) not in hanya_ro:
+            continue
         kode = [getattr(m, k) for k, _, _ in JENJANG if getattr(m, k)]
         tingkat = akar
         for k in kode[:-1]:
@@ -139,19 +136,59 @@ def _pohon(db: Session) -> list[dict]:
 
     def daftar(t: dict, n: int) -> list[dict]:
         anak = JENJANG[n][2]
-        return [{"kode": x["kode"], "nama": x["nama"], **({anak: daftar(x["anak"], n + 1)} if anak else {})} for x in t.values()]
+        hasil = []
+        for x in t.values():
+            isi = daftar(x["anak"], n + 1) if anak else None
+            if hanya_ro is not None and anak and not isi:
+                continue  # tersaring: jenjang tanpa RO yang boleh dipilih tidak ditampilkan
+            hasil.append({"kode": x["kode"], "nama": x["nama"], **({anak: isi} if anak else {})})
+        return hasil
     return daftar(akar, 0)
 
 
-def _cari_ro(db: Session, program: str, kegiatan: str, kro: str, ro: str) -> dict | None:
-    """Salinan hierarki untuk usulan bila jalur Program/Kegiatan/KRO/RO ada di Master RO dan keempatnya Aktif, selain itu None.
+def _jalur_tersimpan(h: dict | None) -> tuple[str, str, str, str] | None:
+    """Kode per jenjang (seperti form) dari hierarki tersimpan usulan; kode KRO/RO tersimpan lengkap dari Kegiatan
+    (mis. "4490.EBA.994"), jadi awalan induknya dilepas. None bila hierarki kosong/tidak lengkap (usulan lama)."""
+    try:
+        program, kegiatan, kro, ro = (h[k]["kode"] for k in ("program", "kegiatan", "kro", "ro"))  # type: ignore[index]
+    except (KeyError, TypeError):
+        return None
+    if not all((program, kegiatan, kro, ro)):
+        return None
+    lepas = lambda kode, induk: kode[len(induk) + 1:] if kode.startswith(f"{induk}.") else kode  # noqa: E731
+    return program, kegiatan, lepas(kro, kegiatan), lepas(ro, kro)  # `kro` di sini masih kode lengkap tersimpan
+
+
+def _sisipkan(pohon: list[dict], h: dict) -> list[dict]:
+    """Pastikan jalur hierarki tersimpan usulan ada di pohon pilihan (Edit Reviewer), walau RO-nya kini Nonaktif, bukan
+    milik Satker itu lagi, atau tidak ada di Master RO tahun itu (mis. usulan sebelum Master RO per tahun)."""
+    kode = _jalur_tersimpan(h)
+    if kode is None:
+        return pohon
+    nama = [h[k].get("nama", "") for k in ("program", "kegiatan", "kro", "ro")]
+    tingkat = pohon
+    for n, (k, nm) in enumerate(zip(kode, nama)):
+        anak = JENJANG[n][2]
+        simpul = next((x for x in tingkat if x["kode"] == k), None)
+        if simpul is None:
+            simpul = {"kode": k, "nama": nm, **({anak: []} if anak else {})}
+            tingkat.append(simpul)
+            tingkat.sort(key=lambda x: x["kode"])
+        if anak:
+            tingkat = simpul[anak]
+    return pohon
+
+
+def _cari_ro(db: Session, tahun: int, program: str, kegiatan: str, kro: str, ro: str) -> dict | None:
+    """Salinan hierarki untuk usulan bila jalur Program/Kegiatan/KRO/RO ada di Master RO Tahun Anggaran `tahun` dan
+    keempatnya Aktif, selain itu None.
     Kode KRO & RO disimpan lengkap dari Kegiatan (mis. "4490.EBA.994"), sama dengan usulan lama."""
     if not all((program, kegiatan, kro, ro)):
         return None
     jalur = [(program, "", "", ""), (program, kegiatan, "", ""), (program, kegiatan, kro, ""), (program, kegiatan, kro, ro)]
     kunci = tuple_(*(getattr(MasterRO, k) for k, _, _ in JENJANG))
     baris = {(m.kode_program, m.kode_kegiatan, m.kode_kro, m.kode_ro): m
-             for m in db.scalars(select(MasterRO).where(MasterRO.aktif, kunci.in_(jalur)))}
+             for m in db.scalars(select(MasterRO).where(MasterRO.aktif, MasterRO.tahun_anggaran == tahun, kunci.in_(jalur)))}
     if len(baris) != len(jalur):
         return None
     m = baris[jalur[-1]]
@@ -159,16 +196,26 @@ def _cari_ro(db: Session, program: str, kegiatan: str, kro: str, ro: str) -> dic
             "kro": {"kode": f"{kegiatan}.{kro}", "nama": m.kro}, "ro": {"kode": f"{kegiatan}.{kro}.{ro}", "nama": m.ro}}
 
 
-def _isian(db: Session, program: str, kegiatan: str, kro: str, ro: str, kategori_id: uuid.UUID) -> tuple[dict, dict]:
+def _isian(db: Session, tahun: int, program: str, kegiatan: str, kro: str, ro: str,
+           kategori_id: uuid.UUID) -> tuple[dict, dict]:
     """Validasi pilihan form Pengajuan (hierarki dari Master RO & kategori Aktif). Kembalikan salinan (hierarki, kategori).
     Error: 400 bila jalur hierarki tidak ada/Nonaktif di Master RO atau kategori tidak Aktif."""
-    hierarki = _cari_ro(db, program, kegiatan, kro, ro)
+    hierarki = _cari_ro(db, tahun, program, kegiatan, kro, ro)
     if hierarki is None:
-        raise Galat(400, "Program, Kegiatan, KRO, dan RO wajib dipilih dari daftar Master RO yang Aktif.")
+        raise Galat(400, f"Program, Kegiatan, KRO, dan RO wajib dipilih dari daftar Master RO Tahun Anggaran {tahun} yang Aktif.")
+    return hierarki, _kategori(db, kategori_id)
+
+
+def _kategori(db: Session, kategori_id: uuid.UUID) -> dict:
+    """Salinan kategori usulan dari kategori Aktif. Error 400 bila tidak ada/Nonaktif."""
     k = db.get(Kategori, kategori_id)
     if k is None or not k.aktif:
         raise Galat(400, "Kategori wajib dipilih dari kategori yang Aktif.")
-    return hierarki, {"id": str(k.id), "kode": k.kode, "nama": k.kategori, "deskripsi": k.deskripsi}
+    return _isi_kategori(k)
+
+
+def _isi_kategori(k: Kategori) -> dict:
+    return {"id": str(k.id), "kode": k.kode, "nama": k.kategori, "deskripsi": k.deskripsi}
 
 
 def _ada(f: UploadFile | None) -> bool:
@@ -203,12 +250,28 @@ def _hapus_file_lepas(db: Session, file_ids) -> list[str]:
 
 
 @router.get("/opsi/pengajuan")
-def opsi_pengajuan(db: Session = Depends(sesi_db), _: Pengguna = Depends(wajib_role(PENGUSUL, REVIEWER))) -> dict:
-    """Pilihan form Pengajuan Baru: pohon Program → Kegiatan → KRO → RO dari menu Master RO (Aktif) dan kategori Aktif
-    (urutan Kelola Kategori)."""
+def opsi_pengajuan(tahun: int | None = Query(None), usulan_id: uuid.UUID | None = Query(None), db: Session = Depends(sesi_db),
+                   p: Pengguna = Depends(wajib_role(PENGUSUL, REVIEWER))) -> dict:
+    """Pilihan form Pengajuan: pohon Program → Kegiatan → KRO → RO dari menu Master RO (Aktif) dan kategori Aktif
+    (urutan Kelola Kategori). RO disaring menurut Satker PEMILIK pengajuan (Satker pelaksana di menu Master RO):
+    - Pengajuan Baru: Master RO Tahun Anggaran `tahun` (bawaan: tahun berjalan), Satker akun yang login bila ia Pengusul
+      (termasuk akun ber-role ganda Pengusul + Reviewer); Reviewer murni mendapat semua RO.
+    - Edit Reviewer (`usulan_id`): Master RO tahun usulan itu, Satker pengusulnya, ditambah jalur yang sedang tersimpan.
+    Error: 400 Pengusul belum terhubung ke Satker; 403 `usulan_id` tanpa role Reviewer; 404."""
     kategori = db.scalars(select(Kategori).where(Kategori.aktif).order_by(Kategori.no_urut, Kategori.kode))
-    return {"hierarki": _pohon(db),
-            "kategori": [{"id": str(k.id), "kode": k.kode, "nama": k.kategori, "deskripsi": k.deskripsi} for k in kategori]}
+    if usulan_id is not None:
+        if REVIEWER not in p.daftar_role:
+            raise Galat(403, "Hanya Reviewer yang dapat mengedit pengajuan.")
+        u = _ambil(db, usulan_id, p)
+        pohon = _pohon(db, u.tahun_anggaran, kunci_ro_satker(db, u.satker_id, u.tahun_anggaran))
+        if u.hierarki:
+            pohon = _sisipkan(pohon, u.hierarki)
+    else:
+        tahun = tahun or tahun_berjalan()
+        if PENGUSUL in p.daftar_role and p.satker_id is None:
+            raise Galat(400, "Akun Anda belum terhubung ke Satker. Hubungi Admin.")  # sama dengan Pengajuan Baru
+        pohon = _pohon(db, tahun, kunci_ro_satker(db, p.satker_id, tahun) if PENGUSUL in p.daftar_role else None)
+    return {"hierarki": pohon, "kategori": [_isi_kategori(k) for k in kategori]}
 
 
 @router.post("")
@@ -219,15 +282,15 @@ def buat(request: Request, db: Session = Depends(sesi_db), p: Pengguna = Depends
     """Pengajuan Baru — Satker = Satker pengusul; TOR dan RAB wajib keduanya (desain.md §7 no. 38). `tahun_anggaran` = pilihan
     Tahun Anggaran di bilah atas (tahun berjalan ±2, desain.md §7 no. 41). `ajukan=true` langsung mengajukan review.
 
-    Error: 400 bila akun belum punya Satker / tahun di luar rentang / pilihan tidak valid / TOR atau RAB kosong / file bukan
-    PDF; 413 file terlalu besar.
+    Error: 400 bila akun belum punya Satker / tahun di luar rentang / pilihan tidak valid / RO bukan RO Satker pengusul (Satker
+    pelaksana di menu Master RO) / TOR atau RAB kosong / file bukan PDF; 413 file terlalu besar.
     """
     if p.satker_id is None:
         raise Galat(400, "Akun Anda belum terhubung ke Satker. Hubungi Admin.")
-    sekarang = tahun_berjalan()
-    if abs(tahun_anggaran - sekarang) > 2:  # sama dengan pilihan di bilah atas (components/Layout.tsx)
-        raise Galat(400, f"Tahun anggaran harus antara {sekarang - 2} dan {sekarang + 2}.")
-    hierarki, kategori = _isian(db, program, kegiatan, kro, ro, kategori_id)
+    tahun_sah(tahun_anggaran)  # pilihan bilah atas: tahun berjalan ±2
+    hierarki, kategori = _isian(db, tahun_anggaran, program, kegiatan, kro, ro, kategori_id)  # Master RO tahun pengajuan
+    if (program, kegiatan, kro, ro) not in kunci_ro_satker(db, p.satker_id, tahun_anggaran):
+        raise Galat(400, "RO yang dipilih bukan RO Satuan Kerja Anda. Pilih RO dari daftar.")
     if not (_ada(tor) and _ada(rab)):
         raise Galat(400, "TOR dan RAB wajib diunggah.")
     f_tor, n_tor = simpan_unggahan(db, tor)
@@ -273,7 +336,9 @@ def ubah_parameter(usulan_id: uuid.UUID, request: Request, db: Session = Depends
     (opsional) mengganti TOR dan/atau RAB. Dokumen pengganti dipasang di **revisi terakhir yang sama** (tidak menambah baris
     Histori Dokumen), lalu revisi itu langsung direview AI ulang; review lama tetap tersimpan (hasil AI tidak ditimpa).
 
-    Error: 400 pilihan tidak valid / kategori tidak Aktif / file bukan PDF; 403 bukan Reviewer; 404; 409 revisi terakhir
+    RO baru harus milik Satker pengusul; RO yang tidak diganti mempertahankan hierarki tersimpan.
+
+    Error: 400 pilihan tidak valid / RO bukan RO Satker pengusul / kategori tidak Aktif / file bukan PDF; 403 bukan Reviewer; 404; 409 revisi terakhir
     sudah diverifikasi (Lolos/Tidak Lolos), atau dokumen diganti saat revisi terakhir masih antre/diproses AI.
     """
     u = _ambil(db, usulan_id, p, kunci=True)
@@ -281,7 +346,15 @@ def ubah_parameter(usulan_id: uuid.UUID, request: Request, db: Session = Depends
     if u.revisi[-1].status in (st.LOLOS, st.TIDAK_LOLOS):
         raise Galat(409, "Pengajuan yang sudah diverifikasi tidak dapat diedit.")
     sebelum = {"hierarki": u.hierarki, "kategori": u.kategori_usulan}
-    u.hierarki, u.kategori_usulan = _isian(db, program, kegiatan, kro, ro, kategori_id)
+    if u.hierarki and _jalur_tersimpan(u.hierarki) == (program, kegiatan, kro, ro):
+        # RO tidak diganti: hierarki tersimpan dipertahankan apa adanya (tidak harus ada/Aktif di Master RO tahun itu,
+        # mis. usulan sebelum Master RO per tahun); hanya kategori yang divalidasi.
+        u.kategori_usulan = _kategori(db, kategori_id)
+    else:
+        u.hierarki, u.kategori_usulan = _isian(db, u.tahun_anggaran, program, kegiatan, kro, ro, kategori_id)
+        # RO baru harus milik Satker pengusul (aturan sama dengan Pengajuan Baru).
+        if (program, kegiatan, kro, ro) not in kunci_ro_satker(db, u.satker_id, u.tahun_anggaran):
+            raise Galat(400, "RO yang dipilih bukan RO Satuan Kerja pengusul. Pilih RO dari daftar.")
     u.kode_ro, u.nama_ro = u.hierarki["ro"]["kode"], u.hierarki["ro"]["nama"]
     u.updated_by = p.id
     catat(db, request, "UBAH_USULAN", "usulan", u.id, sebelum=sebelum, sesudah={"hierarki": u.hierarki, "kategori": u.kategori_usulan})
